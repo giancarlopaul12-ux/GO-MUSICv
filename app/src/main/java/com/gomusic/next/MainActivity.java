@@ -42,9 +42,9 @@ public class MainActivity extends Activity {
     long lastRequest=0;
     final ArrayList<Line> lyrics=new ArrayList<>();
     final ArrayList<TextView> lyricViews=new ArrayList<>();
-    final ArrayList<Track> catalog=new ArrayList<>();
+    final LinkedHashMap<String,JSONObject> catalogCache=new LinkedHashMap<String,JSONObject>(32,.75f,true){protected boolean removeEldestEntry(Map.Entry<String,JSONObject> e){return size()>32;}};
     static class Line { final long ms; final String text; Line(long m,String s){ms=m;text=s;} }
-    static class Track { String id,title,artist,album; Track(String i,String t,String a,String b){id=i;title=t;artist=a;album=b;} }
+    static class Track { String id,title,artist,album,releaseId; Track(String i,String t,String a,String b,String r){id=i;title=t;artist=a;album=b;releaseId=r;} }
 
     @Override public void onCreate(Bundle b){super.onCreate(b); home(); ui.post(ticker);}
     int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
@@ -107,9 +107,9 @@ public class MainActivity extends Activity {
             if(items!=null)for(int j=0;j<items.length();j++){JSONObject x=items.optJSONObject(j);if(x==null)continue;
                 JSONArray credits=x.optJSONArray("artist-credit");boolean matches=false;StringBuilder a=new StringBuilder();
                 if(credits!=null)for(int k=0;k<credits.length();k++){JSONObject c=credits.optJSONObject(k);if(c==null)continue;JSONObject ar=c.optJSONObject("artist");if(ar==null)continue;if(id.equals(ar.optString("id")))matches=true;a.append(c.optString("name",ar.optString("name"))).append(c.optString("joinphrase"));}
-                if(!matches)continue;JSONArray releases=x.optJSONArray("releases");String rel="";
-                if(releases!=null)for(int k=0;k<releases.length();k++){JSONObject r=releases.optJSONObject(k);if(r!=null&&"Official".equalsIgnoreCase(r.optString("status"))){rel=r.optString("title");break;}}
-                String rid=x.optString("id");if(rel.isEmpty()||rid.isEmpty()||!seen.add(rid))continue;found.add(new Track(rid,x.optString("title"),a.toString(),rel));
+                if(!matches)continue;JSONArray releases=x.optJSONArray("releases");String rel="",releaseId="";
+                if(releases!=null)for(int k=0;k<releases.length();k++){JSONObject r=releases.optJSONObject(k);if(r!=null&&"Official".equalsIgnoreCase(r.optString("status"))){rel=r.optString("title");releaseId=r.optString("id");break;}}
+                String rid=x.optString("id");if(rel.isEmpty()||rid.isEmpty()||!seen.add(rid))continue;found.add(new Track(rid,x.optString("title"),a.toString(),rel,releaseId));
             }
             ui.post(()->{if(g!=generation)return;results.removeAllViews();if(found.isEmpty())add(results,text("No hay grabaciones oficiales verificables en esta página.",16,DIM,false));
                 for(Track t:found){LinearLayout card=row();card.setPadding(dp(12),dp(12),dp(12),dp(12));card.setBackground(bg(PANEL,12));TextView icon=text("♫",25,PINK,true);icon.setGravity(Gravity.CENTER);card.addView(icon,new LinearLayout.LayoutParams(dp(42),dp(42)));LinearLayout details=col();add(details,text(t.title,16,WHITE,true));gap(details,5);add(details,text(t.artist+" · "+t.album,12,DIM,false));card.addView(details,new LinearLayout.LayoutParams(0,-2,1));card.setOnClickListener(v->track(t));add(results,card);gap(results,8);}
@@ -118,18 +118,38 @@ public class MainActivity extends Activity {
         }catch(Exception e){failure(g,"No se pudo cargar la discografía. Inténtalo otra vez.");}});
     }
     void track(Track t){
-        init(t.title);add(body,text(t.artist,22,PINK,true));gap(body,12);add(body,text(t.album,16,DIM,false));gap(body,24);
+        init(t.title);final int g=generation;ImageView artwork=new ImageView(this);artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);artwork.setBackground(bg(PANEL,18));artwork.setContentDescription("Carátula del lanzamiento");body.addView(artwork,new LinearLayout.LayoutParams(-1,dp(230)));gap(body,16);loadReleaseArt(t.releaseId,artwork,g);add(body,text(t.artist,22,PINK,true));gap(body,12);add(body,text(t.album,16,DIM,false));gap(body,24);
         add(body,text("Grabación catalogada como oficial. La reproducción comercial dentro de la app necesita un proveedor autorizado.",16,WHITE,false));gap(body,16);
         add(body,action("Ver ficha en MusicBrainz",()->open("https://musicbrainz.org/recording/"+t.id)));gap(body,10);
         add(body,action("Buscar en Apple Music",()->open("https://music.apple.com/pe/search?term="+enc(t.artist+" "+t.title))));gap(body,10);
         add(body,action("Reproducir mi archivo local",()->pick(1,"audio/*")));
     }
+    void loadReleaseArt(String id,ImageView target,int g){
+        if(!id.matches("[0-9a-fA-F-]{36}"))return;
+        network.execute(()->{try{
+            HttpURLConnection c=(HttpURLConnection)new URL("https://coverartarchive.org/release/"+id+"/front-250").openConnection();
+            c.setConnectTimeout(7000);c.setReadTimeout(8000);c.setRequestProperty("User-Agent","GoMusicNext/0.2 (https://github.com/giancarlopaul12-ux/GO-MUSICv)");
+            try{if(c.getResponseCode()!=200)return;try(InputStream in=c.getInputStream()){Bitmap image=BitmapFactory.decodeStream(in);if(image!=null)ui.post(()->{if(g==generation&&!isDestroyed())target.setImageBitmap(image);});}}finally{c.disconnect();}
+        }catch(Exception ignored){}});
+    }
     void open(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception e){toast("No hay navegador disponible");}}
     String enc(String s){try{return URLEncoder.encode(s,"UTF-8");}catch(Exception e){return "";}}
     JSONObject get(String path)throws Exception{
-        long elapsed=System.currentTimeMillis()-lastRequest;if(elapsed<1100)Thread.sleep(1100-elapsed);lastRequest=System.currentTimeMillis();
-        HttpURLConnection c=(HttpURLConnection)new URL("https://musicbrainz.org/ws/2/"+path).openConnection();c.setConnectTimeout(12000);c.setReadTimeout(15000);c.setRequestProperty("User-Agent","GoMusicNext/0.1 (https://github.com/giancarlopaul12-ux/GO-MUSICv)");c.setRequestProperty("Accept","application/json");
-        try{if(c.getResponseCode()!=200)throw new IOException("HTTP "+c.getResponseCode());try(InputStream in=c.getInputStream()){return new JSONObject(read(in,6_000_000));}}finally{c.disconnect();}
+        JSONObject cached=catalogCache.get(path);if(cached!=null)return cached;
+        IOException last=null;
+        for(int attempt=0;attempt<3;attempt++){
+            long elapsed=System.currentTimeMillis()-lastRequest;if(elapsed<1100)Thread.sleep(1100-elapsed);lastRequest=System.currentTimeMillis();
+            HttpURLConnection c=(HttpURLConnection)new URL("https://musicbrainz.org/ws/2/"+path).openConnection();
+            c.setConnectTimeout(10000);c.setReadTimeout(12000);c.setRequestProperty("User-Agent","GoMusicNext/0.2 (https://github.com/giancarlopaul12-ux/GO-MUSICv)");c.setRequestProperty("Accept","application/json");
+            try{
+                int status=c.getResponseCode();
+                if(status==200){try(InputStream in=c.getInputStream()){JSONObject data=new JSONObject(read(in,6_000_000));catalogCache.put(path,data);return data;}}
+                if(status!=429&&status!=503&&status!=502&&status!=504)throw new IllegalStateException("HTTP "+status);
+                last=new IOException("HTTP "+status);
+            }catch(IOException e){last=e;}finally{c.disconnect();}
+            if(attempt<2)Thread.sleep(1500L*(attempt+1));
+        }
+        throw last!=null?last:new IOException("No se pudo cargar el catálogo");
     }
     String read(InputStream in,int max)throws IOException{ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[8192];int n;while((n=in.read(b))!=-1){if(out.size()+n>max)throw new IOException("Archivo demasiado grande");out.write(b,0,n);}return out.toString("UTF-8");}
     void failure(int g,String msg){ui.post(()->{if(g!=generation)return;results.removeAllViews();add(results,text(msg,16,DIM,false));});}
