@@ -165,9 +165,11 @@ public class MainActivity extends Activity {
         try(InputStream in=getContentResolver().openInputStream(uri)){if(in==null)throw new IOException();String lrc=read(in,500_000);applyLyrics(lrc);}catch(Exception e){toast("No se pudieron leer las letras");}
     }
     void applyLyrics(String lrc){
-        Pattern pattern=Pattern.compile("\\[(\\d{1,3}):(\\d{2})(?:[.:](\\d{1,3}))?\\]");ArrayList<Line> parsed=new ArrayList<>();
-            for(String s:lrc.split("\\r?\\n")){Matcher m=pattern.matcher(s);ArrayList<Long> stamps=new ArrayList<>();int end=0;while(m.find()){long ms=Long.parseLong(m.group(1))*60000+Long.parseLong(m.group(2))*1000;String f=m.group(3);if(f!=null)ms+=Long.parseLong((f+"000").substring(0,3));stamps.add(ms);end=m.end();}String words=s.substring(end).trim();if(!words.isEmpty())for(long ms:stamps)parsed.add(new Line(ms,words));}
-            parsed.sort(Comparator.comparingLong(x->x.ms));if(parsed.isEmpty()){toast("No hay tiempos LRC válidos");return;}lyrics.clear();lyrics.addAll(parsed);now();
+        ArrayList<Lrc.Line> parsed=Lrc.parse(lrc);
+        if(parsed.isEmpty()){toast("No hay tiempos LRC válidos");return;}
+        lyrics.clear();
+        for(Lrc.Line line:parsed)lyrics.add(new Line(line.ms,line.text));
+        now();
     }
     void now(){
         init("Ahora suena");LinearLayout card=col();card.setPadding(dp(18),dp(22),dp(18),dp(20));GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff70294e,0xff342342,0xff12131c});d.setCornerRadius(dp(24));card.setBackground(d);add(body,card);
