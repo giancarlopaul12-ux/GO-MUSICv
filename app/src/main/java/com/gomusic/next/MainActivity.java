@@ -451,9 +451,7 @@ public class MainActivity extends Activity {
         return actual.equals(artist+" "+title)||actual.equals(credit+" "+title)||actual.equals(title+" "+artist)||actual.equals(title+" "+credit);
     }
     void findOfficialVideo(Track t){
-        if(youtubeKey().isEmpty()){
-            new android.app.AlertDialog.Builder(this).setTitle("Activa YouTube API v3").setMessage("Para encontrar una canción exacta dentro de los canales vinculados al artista, configura una clave de YouTube Data API v3. Sin ella puedes abrir el canal del artista o usar Audius.").setNegativeButton("Cancelar",null).setNeutralButton("Abrir canal",(d,w)->openArtistChannel(t.artistId,t.primaryName)).setPositiveButton("Configurar",(d,w)->configureYoutube()).show();return;
-        }
+        if(youtubeKey().isEmpty()){findLinkedVideo(t);return;}
         final int g=generation;toast("Comprobando canción y canal…");
         network.execute(()->{try{
             LinkedHashSet<String> channels=resolveChannels(t.artistId);
@@ -488,12 +486,50 @@ public class MainActivity extends Activity {
             ui.post(()->{if(g!=generation||isDestroyed())return;if(video==null){new android.app.AlertDialog.Builder(this).setTitle("Sin coincidencia segura").setMessage("No encontramos una versión con título, canal y licencia compatibles. No se reproducirá una canción distinta.").setNegativeButton("Cerrar",null).setPositiveButton("Ver canales", (d,w)->openArtistChannel(t.artistId,t.primaryName)).show();}else showYoutubeVideo(t,video,canEmbed);});
         }catch(Exception e){ui.post(()->{if(g==generation&&!isDestroyed())new android.app.AlertDialog.Builder(this).setTitle("No se pudo consultar YouTube").setMessage("Revisa la clave, la cuota y tu conexión. No se ha seleccionado un vídeo alternativo sin verificar.").setNegativeButton("Cerrar",null).setPositiveButton("Configurar",(d,w)->configureYoutube()).show();});}});
     }
+    String channelIdentity(Uri u){
+        if(!"https".equals(u.getScheme())||!youtubeHost(u.getHost()))return "";
+        List<String> p=u.getPathSegments();
+        if(p.size()==2&&"channel".equals(p.get(0))&&channelId(p.get(1)))return "id:"+p.get(1);
+        if(p.size()==1&&p.get(0).startsWith("@"))return "handle:"+p.get(0).toLowerCase(Locale.ROOT);
+        if(p.size()==2&&"user".equals(p.get(0)))return "user:"+p.get(1).toLowerCase(Locale.ROOT);
+        return "";
+    }
+    void findLinkedVideo(Track t){
+        final int g=generation;toast("Buscando enlace oficial de la grabación…");
+        network.execute(()->{String found=null;try{
+            HashSet<String> authors=new HashSet<>();
+            for(Uri u:artistChannels(t.artistId)){String k=channelIdentity(u);if(!k.isEmpty())authors.add(k);}
+            if(!authors.isEmpty()&&mbid(t.id)){
+                JSONArray rel=get("recording/"+t.id+"?inc=url-rels&fmt=json").optJSONArray("relations");
+                if(rel!=null)for(int i=0;i<rel.length();i++){
+                    JSONObject r=rel.optJSONObject(i);if(r==null||r.optBoolean("ended",false))continue;
+                    JSONObject link=r.optJSONObject("url");if(link==null)continue;
+                    Uri u=Uri.parse(link.optString("resource"));String id=null;
+                    if("https".equals(u.getScheme())&&youtubeHost(u.getHost())&&"/watch".equals(u.getPath()))id=u.getQueryParameter("v");
+                    if("https".equals(u.getScheme())&&"youtu.be".equals(u.getHost()))id=u.getLastPathSegment();
+                    if(!videoId(id))continue;
+                    HttpURLConnection c=(HttpURLConnection)new URL("https://www.youtube.com/oembed?format=json&url="+enc("https://www.youtube.com/watch?v="+id)).openConnection();
+                    c.setConnectTimeout(6000);c.setReadTimeout(8000);c.setRequestProperty("Accept","application/json");
+                    try{if(c.getResponseCode()!=200)continue;try(InputStream in=c.getInputStream()){
+                        JSONObject data=new JSONObject(read(in,1000000));
+                        if("YouTube".equals(data.optString("provider_name"))&&"video".equals(data.optString("type"))&&authors.contains(channelIdentity(Uri.parse(data.optString("author_url"))))&&matchingTitle(data.optString("title"),t)){found=id;break;}
+                    }}finally{c.disconnect();}
+                }
+            }
+        }catch(Exception ignored){}
+        final String video=found;
+        ui.post(()->{if(g!=generation||isDestroyed())return;
+            if(video!=null){showYoutubeVideo(t,video,true);return;}
+            new android.app.AlertDialog.Builder(this).setTitle("No hay enlace confirmado").setMessage("Activa YouTube Data API v3 para ampliar la búsqueda dentro de los canales vinculados. Sin clave solo se reproducen los enlaces directos de MusicBrainz cuyo canal y título coinciden.").setNegativeButton("Cerrar",null).setNeutralButton("Ver canal",(d,w)->openArtistChannel(t.artistId,t.primaryName)).setPositiveButton("Configurar API",(d,w)->configureYoutube()).show();
+        });});
+    }
     void showYoutubeVideo(Track t,String id,boolean embeddable){
         if(!videoId(id))return;
         if(player!=null&&ready&&player.isPlaying()){player.pause();initMiniRefresh();}
-        // Delegate playback to the official YouTube player, retaining ads and access controls.
-        new android.app.AlertDialog.Builder(this).setTitle(t.title).setMessage(t.artist+"\nCoincidencia de título y canal vinculado, con contenido marcado como licenciado por YouTube. Se abrirá el reproductor oficial.")
-            .setNegativeButton("Cancelar",null).setPositiveButton("Reproducir",(d,w)->open("https://www.youtube.com/watch?v="+id)).show();
+        if(embeddable){
+            Intent i=new Intent(this,YoutubeActivity.class);i.putExtra("video",id);i.putExtra("title",t.title);i.putExtra("artist",t.artist);startActivity(i);
+        }else new android.app.AlertDialog.Builder(this).setTitle(t.title).setMessage(t.artist+"\nYouTube no permite insertar este vídeo. Puedes abrirlo en su reproductor oficial.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Abrir YouTube",(d,w)->open("https://www.youtube.com/watch?v="+id)).show();
     }
     void loadReleaseArt(String id,ImageView target,int g){
         if(!id.matches("[0-9a-fA-F-]{36}"))return;
