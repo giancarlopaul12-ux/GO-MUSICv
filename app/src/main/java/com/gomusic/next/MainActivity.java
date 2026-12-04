@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
     final ArrayList<TextView> lyricViews=new ArrayList<>();
     final LinkedHashMap<String,JSONObject> catalogCache=new LinkedHashMap<String,JSONObject>(32,.75f,true){protected boolean removeEldestEntry(Map.Entry<String,JSONObject> e){return size()>32;}};
     static class Line { final long ms; final String text; Line(long m,String s){ms=m;text=s;} }
-    static class Track { String id,title,artist,album,releaseId; Track(String i,String t,String a,String b,String r){id=i;title=t;artist=a;album=b;releaseId=r;} }
+    static class Track { String id,title,artist,album,releaseId,artistId,primaryName; int length; Track(String i,String t,String a,String b,String r,String aid,String name,int ms){id=i;title=t;artist=a;album=b;releaseId=r;artistId=aid;primaryName=name;length=ms;} }
 
     @Override public void onCreate(Bundle b){super.onCreate(b); restoreState(); home(); ui.post(ticker); if(current>=0&&current<queue.size()){autoPlay=false;loadAudio(queue.get(current));}}
     int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
@@ -81,15 +81,15 @@ public class MainActivity extends Activity {
         page=new ScrollView(this);page.setFillViewport(true);body=col();body.setPadding(dp(20),dp(8),dp(20),dp(24));page.addView(body);root.addView(page,new LinearLayout.LayoutParams(-1,0,1));
         songLabel=text(title+"  •  "+artist,13,WHITE,true);songLabel.setPadding(dp(16),dp(13),dp(16),dp(13));songLabel.setBackground(bg(PANEL,12));songLabel.setOnClickListener(v->now());LinearLayout mini=row();mini.addView(songLabel,new LinearLayout.LayoutParams(0,-2,1));miniPlay=action(ready&&player!=null&&player.isPlaying()?"Ⅱ":"▶",()->{if(ready&&player!=null){if(player.isPlaying())player.pause();else player.start();initMiniRefresh();}else if(player==null){if(current>=0&&current<queue.size()&&isOnline(queue.get(current)))playIndex(current);else pick(1,"audio/*");}});miniPlay.setContentDescription("Reproducir o pausar");mini.addView(miniPlay,new LinearLayout.LayoutParams(dp(56),-2));add(root,mini);
         LinearLayout nav=row();nav.setPadding(dp(6),dp(8),dp(6),dp(8));
-        String[] names={"Inicio","Buscar","Biblioteca","Ajustes"};Runnable[] runs={this::home,this::searchOnline,this::library,this::settings};
+        String[] names={"Inicio","Buscar","Biblioteca","Ajustes"};Runnable[] runs={this::home,this::search,this::library,this::settings};
         for(int i=0;i<names.length;i++){final int j=i;TextView v=text(names[i],13,PINK,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(48));v.setPadding(0,dp(13),0,dp(13));v.setOnClickListener(w->runs[j].run());nav.addView(v,new LinearLayout.LayoutParams(0,-2,1));}add(root,nav);
     }
     void home(){
         init("Escucha a tu manera");TextView hero=text("Tu música.\nTu mundo.",37,WHITE,true);hero.setPadding(dp(22),dp(35),dp(22),dp(35));
         GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff742a63,0xff32274b,0xff14141d});gradient.setCornerRadius(dp(24));hero.setBackground(gradient);add(body,hero);
         gap(body,24);add(body,text("Descubre artistas",22,WHITE,true));gap(body,8);
-        add(body,text("Escucha música online de perfiles verificados en Audius. Consulta también discografías en MusicBrainz.",15,DIM,false));gap(body,14);
-        add(body,action("Escuchar música online",this::searchOnline));gap(body,10);add(body,action("Explorar discografías",this::search));gap(body,10);add(body,action("Abrir mi música",()->pick(1,"audio/*")));
+        add(body,text("Encuentra discografías comerciales y canales del artista con MusicBrainz y YouTube Data API v3. Escucha también canciones públicas de Audius.",15,DIM,false));gap(body,14);
+        add(body,action("Buscar artistas y canciones oficiales",this::search));gap(body,10);add(body,action("Streaming independiente · Audius",this::searchOnline));gap(body,10);add(body,action("Abrir mi música",()->pick(1,"audio/*")));
         gap(body,24);add(body,text("Reproductor y letras",22,WHITE,true));gap(body,8);add(body,text("Importa una canción que tengas derecho a escuchar y su archivo LRC para probar el efecto de letras iluminadas.",15,DIM,false));
     }
     void library(){
@@ -213,7 +213,7 @@ public class MainActivity extends Activity {
         add(body,action("Temporizador de apagado",this::sleepTimer));gap(body,10);
         add(body,action("Aleatorio: "+(shuffle?"activado":"desactivado"),()->{shuffle=!shuffle;saveState();settings();}));gap(body,10);
         add(body,action("Repetir: "+repeatLabel(),()->{repeat=(repeat+1)%3;saveState();settings();}));
-        gap(body,24);add(body,text("Acerca de Go Music Next",20,WHITE,true));gap(body,8);
+        gap(body,24);add(body,action("Configurar YouTube Data API v3",this::configureYoutube));gap(body,18);add(body,text("Acerca de Go Music Next",20,WHITE,true));gap(body,8);
         add(body,text("Versión de desarrollo. Streaming público de Audius, catálogo MusicBrainz y letras LRCLIB. El catálogo comercial completo requiere acceso a un proveedor autorizado.",14,DIM,false));
     }
     String repeatLabel(){return repeat==1?"una canción":repeat==2?"toda la cola":"desactivado";}
@@ -341,7 +341,7 @@ public class MainActivity extends Activity {
         init("Buscar");EditText field=new EditText(this);field.setSingleLine(true);field.setHint("Nombre del artista");field.setTextColor(WHITE);field.setHintTextColor(DIM);field.setTextSize(17);field.setPadding(dp(16),dp(14),dp(16),dp(14));field.setBackground(bg(PANEL,14));field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);add(body,field);gap(body,10);
         results=col();Runnable go=()->{String q=field.getText().toString().trim();if(q.length()<2){toast("Escribe al menos dos letras");return;}searchArtist(q);};
         add(body,action("Buscar artistas",go));field.setOnEditorActionListener((v,a,e)->{if(a==EditorInfo.IME_ACTION_SEARCH){go.run();return true;}return false;});
-        gap(body,18);add(body,results);add(results,text("Selecciona el artista exacto para evitar canciones ajenas.",14,DIM,false));
+        gap(body,8);add(body,action("Escuchar en Audius",this::searchOnline));gap(body,18);add(body,results);add(results,text("Selecciona el artista exacto para evitar canciones ajenas.",14,DIM,false));
     }
     void searchArtist(String name){
         final int g=++generation;results.removeAllViews();add(results,text("Buscando artistas…",15,DIM,false));
@@ -355,7 +355,7 @@ public class MainActivity extends Activity {
     }
     void artistPage(String id,String name,int offset){
         init(name);final int g=generation;add(body,action("← Volver a buscar",this::search));gap(body,14);
-        add(body,text("Grabaciones oficiales",23,WHITE,true));gap(body,8);add(body,text("Solo resultados con el identificador de este artista en sus créditos. MusicBrainz · página "+(offset/50+1),14,DIM,false));gap(body,12);results=col();add(body,results);add(results,text("Cargando canciones…",15,DIM,false));
+        add(body,action("Abrir canal del artista en YouTube Music",()->openArtistChannel(id,name)));gap(body,10);add(body,text("Grabaciones oficiales",23,WHITE,true));gap(body,8);add(body,text("Solo resultados con el identificador de este artista en sus créditos. MusicBrainz · página "+(offset/50+1),14,DIM,false));gap(body,12);results=col();add(body,results);add(results,text("Cargando canciones…",15,DIM,false));
         network.execute(()->{try{
             JSONObject json=get("recording/?query="+enc("arid:"+id+" AND status:official")+"&limit=50&offset="+offset+"&fmt=json");
             JSONArray items=json.optJSONArray("recordings");ArrayList<Track> found=new ArrayList<>();HashSet<String> seen=new HashSet<>();int total=json.optInt("count");
@@ -364,7 +364,7 @@ public class MainActivity extends Activity {
                 if(credits!=null)for(int k=0;k<credits.length();k++){JSONObject c=credits.optJSONObject(k);if(c==null)continue;JSONObject ar=c.optJSONObject("artist");if(ar==null)continue;if(id.equals(ar.optString("id")))matches=true;a.append(c.optString("name",ar.optString("name"))).append(c.optString("joinphrase"));}
                 if(!matches)continue;JSONArray releases=x.optJSONArray("releases");String rel="",releaseId="";
                 if(releases!=null)for(int k=0;k<releases.length();k++){JSONObject r=releases.optJSONObject(k);if(r!=null&&"Official".equalsIgnoreCase(r.optString("status"))){rel=r.optString("title");releaseId=r.optString("id");break;}}
-                String rid=x.optString("id");if(rel.isEmpty()||rid.isEmpty()||!seen.add(rid))continue;found.add(new Track(rid,x.optString("title"),a.toString(),rel,releaseId));
+                String rid=x.optString("id");if(rel.isEmpty()||rid.isEmpty()||!seen.add(rid))continue;found.add(new Track(rid,x.optString("title"),a.toString(),rel,releaseId,id,name,x.optInt("length",0)));
             }
             ui.post(()->{if(g!=generation)return;results.removeAllViews();if(found.isEmpty())add(results,text("No hay grabaciones oficiales verificables en esta página.",16,DIM,false));
                 for(Track t:found){LinearLayout card=row();card.setPadding(dp(12),dp(12),dp(12),dp(12));card.setBackground(bg(PANEL,12));TextView icon=text("♫",25,PINK,true);icon.setGravity(Gravity.CENTER);card.addView(icon,new LinearLayout.LayoutParams(dp(42),dp(42)));LinearLayout details=col();add(details,text(t.title,16,WHITE,true));gap(details,5);add(details,text(t.artist+" · "+t.album,12,DIM,false));card.addView(details,new LinearLayout.LayoutParams(0,-2,1));card.setOnClickListener(v->track(t));add(results,card);gap(results,8);}
@@ -374,10 +374,126 @@ public class MainActivity extends Activity {
     }
     void track(Track t){
         init(t.title);final int g=generation;ImageView artwork=new ImageView(this);artwork.setScaleType(ImageView.ScaleType.CENTER_CROP);artwork.setBackground(bg(PANEL,18));artwork.setContentDescription("Carátula del lanzamiento");body.addView(artwork,new LinearLayout.LayoutParams(-1,dp(230)));gap(body,16);loadReleaseArt(t.releaseId,artwork,g);add(body,text(t.artist,22,PINK,true));gap(body,12);add(body,text(t.album,16,DIM,false));gap(body,24);
-        add(body,text("Grabación catalogada como oficial. La reproducción comercial dentro de la app necesita un proveedor autorizado.",16,WHITE,false));gap(body,16);
+        add(body,text("Grabación catalogada como oficial. Busca el vídeo de esta canción únicamente en los canales vinculados al artista.",16,WHITE,false));gap(body,16);
+        add(body,action("▶ Reproducir en YouTube",()->findOfficialVideo(t)));gap(body,10);
         add(body,action("Ver ficha en MusicBrainz",()->open("https://musicbrainz.org/recording/"+t.id)));gap(body,10);
         add(body,action("Buscar en Apple Music",()->open("https://music.apple.com/pe/search?term="+enc(t.artist+" "+t.title))));gap(body,10);
         add(body,action("Reproducir mi archivo local",()->pick(1,"audio/*")));
+    }
+    String youtubeKey(){return getSharedPreferences("provider",MODE_PRIVATE).getString("youtube_key","");}
+    void configureYoutube(){
+        EditText field=new EditText(this);field.setSingleLine(true);field.setHint("Clave de YouTube Data API v3");field.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);field.setText(youtubeKey());
+        new android.app.AlertDialog.Builder(this).setTitle("YouTube Data API v3").setMessage("Activa YouTube Data API v3 en tu proyecto de Google Cloud. Usa una clave propia restringida a la API y a esta app Android. Se guarda solo en tu dispositivo. YouTube reproduce vídeos con sus reglas, anuncios y restricciones.")
+            .setView(field).setNegativeButton("Cancelar",null).setNeutralButton("Google Cloud",(d,w)->open("https://console.cloud.google.com/apis/library/youtube.googleapis.com")).setPositiveButton("Guardar",(d,w)->{getSharedPreferences("provider",MODE_PRIVATE).edit().putString("youtube_key",field.getText().toString().trim()).apply();toast("Configuración guardada");}).show();
+    }
+    JSONObject yt(String path)throws Exception{
+        if(!path.startsWith("channels?")&&!path.startsWith("search?")&&!path.startsWith("videos?"))throw new IOException("Ruta incorrecta");
+        String key=youtubeKey();if(key.isEmpty())throw new IOException("Falta la clave");
+        HttpURLConnection c=(HttpURLConnection)new URL("https://www.googleapis.com/youtube/v3/"+path+"&key="+enc(key)).openConnection();
+        c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setRequestProperty("Accept","application/json");
+        c.setRequestProperty("X-Android-Package",getPackageName());
+        try{
+            android.content.pm.PackageInfo info=getPackageManager().getPackageInfo(getPackageName(),android.content.pm.PackageManager.GET_SIGNATURES);
+            if(info.signatures!=null&&info.signatures.length>0){byte[] digest=java.security.MessageDigest.getInstance("SHA-1").digest(info.signatures[0].toByteArray());StringBuilder hex=new StringBuilder();for(byte v:digest)hex.append(String.format(Locale.US,"%02X",v&255));c.setRequestProperty("X-Android-Cert",hex.toString());}
+        }catch(Exception ignored){}
+        try{int status=c.getResponseCode();if(status!=200)throw new IOException("YouTube HTTP "+status);try(InputStream in=c.getInputStream()){return new JSONObject(read(in,4000000));}}finally{c.disconnect();}
+    }
+    boolean mbid(String id){return id!=null&&id.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");}
+    boolean channelId(String id){return id!=null&&id.matches("UC[A-Za-z0-9_-]{22}");}
+    boolean videoId(String id){return id!=null&&id.matches("[A-Za-z0-9_-]{11}");}
+    boolean youtubeHost(String host){return "youtube.com".equals(host)||"www.youtube.com".equals(host)||"music.youtube.com".equals(host)||"m.youtube.com".equals(host);}
+    ArrayList<Uri> artistChannels(String artistId)throws Exception{
+        if(!mbid(artistId))throw new IOException("Artista desconocido");
+        JSONArray rel=get("artist/"+artistId+"?inc=url-rels&fmt=json").optJSONArray("relations");
+        ArrayList<Uri> found=new ArrayList<>();
+        if(rel!=null)for(int i=0;i<rel.length();i++){
+            JSONObject r=rel.optJSONObject(i);if(r==null||r.optBoolean("ended",false))continue;
+            String type=r.optString("type-id");
+            if(!type.equals("6a540e5b-58c6-4192-b6ba-dbc71ec8fcf0")&&!type.equals("631712a0-7525-42ba-b7a3-605aa7a238c4")&&!type.equals("d86c9450-b6d0-4760-a275-e7547495b48b"))continue;
+            JSONObject link=r.optJSONObject("url");if(link==null)continue;Uri u=Uri.parse(link.optString("resource"));
+            if(!"https".equals(u.getScheme())||!youtubeHost(u.getHost()))continue;
+            List<String> p=u.getPathSegments();
+            if((p.size()==2&&"channel".equals(p.get(0))&&channelId(p.get(1)))||(p.size()==1&&p.get(0).startsWith("@"))||(p.size()==2&&"user".equals(p.get(0)))){
+                if(!found.contains(u))found.add(u);
+            }
+        }
+        return found;
+    }
+    void openArtistChannel(String artistId,String name){
+        final int g=generation;toast("Consultando canales vinculados…");
+        network.execute(()->{try{ArrayList<Uri> channels=artistChannels(artistId);ui.post(()->{
+            if(g!=generation||isDestroyed())return;
+            if(channels.isEmpty()){toast("No se encontró un canal vinculado a este artista.");return;}
+            String[] names=new String[channels.size()];for(int j=0;j<names.length;j++)names[j]=channels.get(j).toString();
+            new android.app.AlertDialog.Builder(this).setTitle("Canales vinculados a "+name).setItems(names,(d,i)->open(channels.get(i).toString())).setNegativeButton("Cancelar",null).show();
+        });}catch(Exception e){ui.post(()->{if(g==generation&&!isDestroyed())toast("No se pudo comprobar el canal.");});}});
+    }
+    LinkedHashSet<String> resolveChannels(String artistId)throws Exception{
+        LinkedHashSet<String> channels=new LinkedHashSet<>();
+        for(Uri u:artistChannels(artistId)){
+            List<String> p=u.getPathSegments();if(p.size()==2&&"channel".equals(p.get(0))){channels.add(p.get(1));continue;}
+            String parameter=p.size()==1?"forHandle="+enc(p.get(0)):"forUsername="+enc(p.get(1));
+            JSONArray arr=yt("channels?part=id&"+parameter).optJSONArray("items");
+            if(arr!=null)for(int j=0;j<arr.length();j++){JSONObject c=arr.optJSONObject(j);if(c!=null&&channelId(c.optString("id")))channels.add(c.optString("id"));}
+        }
+        return channels;
+    }
+    String musicTitle(String raw){
+        String n=java.text.Normalizer.normalize(raw,java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+","").toLowerCase(Locale.ROOT);
+        n=n.replaceAll("\\s*[\\[(]\\s*(official (music )?video|official audio|official lyric video|video oficial|audio oficial|lyric video|visualizer|letra oficial)\\s*[\\])]\\s*$","");
+        return n.replaceAll("[^\\p{L}\\p{N}]+"," ").trim().replaceAll("\\s+"," ");
+    }
+    boolean matchingTitle(String raw,Track t){
+        String title=musicTitle(t.title),actual=musicTitle(raw);
+        if(title.isEmpty())return false;
+        if(actual.equals(title))return true;
+        String artist=musicTitle(t.primaryName),credit=musicTitle(t.artist);
+        return actual.equals(artist+" "+title)||actual.equals(credit+" "+title)||actual.equals(title+" "+artist)||actual.equals(title+" "+credit);
+    }
+    void findOfficialVideo(Track t){
+        if(youtubeKey().isEmpty()){
+            new android.app.AlertDialog.Builder(this).setTitle("Activa YouTube API v3").setMessage("Para encontrar una canción exacta dentro de los canales vinculados al artista, configura una clave de YouTube Data API v3. Sin ella puedes abrir el canal del artista o usar Audius.").setNegativeButton("Cancelar",null).setNeutralButton("Abrir canal",(d,w)->openArtistChannel(t.artistId,t.primaryName)).setPositiveButton("Configurar",(d,w)->configureYoutube()).show();return;
+        }
+        final int g=generation;toast("Comprobando canción y canal…");
+        network.execute(()->{try{
+            LinkedHashSet<String> channels=resolveChannels(t.artistId);
+            LinkedHashSet<String> candidates=new LinkedHashSet<>();
+            if(mbid(t.id)){
+                JSONArray rel=get("recording/"+t.id+"?inc=url-rels&fmt=json").optJSONArray("relations");
+                if(rel!=null)for(int j=0;j<rel.length();j++){JSONObject r=rel.optJSONObject(j);JSONObject link=r==null?null:r.optJSONObject("url");if(link==null)continue;Uri u=Uri.parse(link.optString("resource"));String id=null;
+                    if("https".equals(u.getScheme())&&youtubeHost(u.getHost())&&"/watch".equals(u.getPath()))id=u.getQueryParameter("v");
+                    if("https".equals(u.getScheme())&&"youtu.be".equals(u.getHost()))id=u.getLastPathSegment();
+                    if(videoId(id))candidates.add(id);
+                }
+            }
+            int checked=0;
+            for(String channel:channels){
+                if(checked++>=5||candidates.size()>=45)break;
+                JSONObject response=yt("search?part=snippet&type=video&videoCategoryId=10&maxResults=8&regionCode=PE&channelId="+enc(channel)+"&q="+enc(t.title));
+                JSONArray items=response.optJSONArray("items");if(items!=null)for(int j=0;j<items.length();j++){JSONObject item=items.optJSONObject(j);JSONObject id=item==null?null:item.optJSONObject("id");if(id!=null&&videoId(id.optString("videoId")))candidates.add(id.optString("videoId"));}
+            }
+            String chosen=null;boolean embedded=false;
+            if(!channels.isEmpty()&&!candidates.isEmpty()){
+                ArrayList<String> ids=new ArrayList<>(candidates);if(ids.size()>50)ids=new ArrayList<>(ids.subList(0,50));
+                JSONArray videos=yt("videos?part=snippet,contentDetails,status&id="+enc(String.join(",",ids))).optJSONArray("items");
+                if(videos!=null)for(int j=0;j<videos.length();j++){
+                    JSONObject v=videos.optJSONObject(j);if(v==null)continue;JSONObject sn=v.optJSONObject("snippet"),cd=v.optJSONObject("contentDetails"),st=v.optJSONObject("status");
+                    if(sn==null||cd==null||st==null||!channels.contains(sn.optString("channelId"))||!"10".equals(sn.optString("categoryId"))||!"public".equals(st.optString("privacyStatus"))||!cd.optBoolean("licensedContent",false)||!matchingTitle(sn.optString("title"),t))continue;
+                    if(t.length>0){long seconds=java.time.Duration.parse(cd.optString("duration")).getSeconds();if(Math.abs(seconds*1000-t.length)>12000)continue;}
+                    JSONObject region=cd.optJSONObject("regionRestriction");if(region!=null){JSONArray blocked=region.optJSONArray("blocked"),allowed=region.optJSONArray("allowed");if((blocked!=null&&blocked.toString().contains("\"PE\""))||(allowed!=null&&!allowed.toString().contains("\"PE\"")))continue;}
+                    if(videoId(v.optString("id"))){chosen=v.optString("id");embedded=st.optBoolean("embeddable",false);break;}
+                }
+            }
+            final String video=chosen;final boolean canEmbed=embedded;
+            ui.post(()->{if(g!=generation||isDestroyed())return;if(video==null){new android.app.AlertDialog.Builder(this).setTitle("Sin coincidencia segura").setMessage("No encontramos una versión con título, canal y licencia compatibles. No se reproducirá una canción distinta.").setNegativeButton("Cerrar",null).setPositiveButton("Ver canales", (d,w)->openArtistChannel(t.artistId,t.primaryName)).show();}else showYoutubeVideo(t,video,canEmbed);});
+        }catch(Exception e){ui.post(()->{if(g==generation&&!isDestroyed())new android.app.AlertDialog.Builder(this).setTitle("No se pudo consultar YouTube").setMessage("Revisa la clave, la cuota y tu conexión. No se ha seleccionado un vídeo alternativo sin verificar.").setNegativeButton("Cerrar",null).setPositiveButton("Configurar",(d,w)->configureYoutube()).show();});}});
+    }
+    void showYoutubeVideo(Track t,String id,boolean embeddable){
+        if(!videoId(id))return;
+        if(player!=null&&ready&&player.isPlaying()){player.pause();initMiniRefresh();}
+        // Delegate playback to the official YouTube player, retaining ads and access controls.
+        new android.app.AlertDialog.Builder(this).setTitle(t.title).setMessage(t.artist+"\nCoincidencia de título y canal vinculado, con contenido marcado como licenciado por YouTube. Se abrirá el reproductor oficial.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Reproducir",(d,w)->open("https://www.youtube.com/watch?v="+id)).show();
     }
     void loadReleaseArt(String id,ImageView target,int g){
         if(!id.matches("[0-9a-fA-F-]{36}"))return;
