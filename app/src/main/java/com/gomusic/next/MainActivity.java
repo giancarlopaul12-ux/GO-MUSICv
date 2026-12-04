@@ -214,7 +214,7 @@ public class MainActivity extends Activity {
         add(body,action("Aleatorio: "+(shuffle?"activado":"desactivado"),()->{shuffle=!shuffle;saveState();settings();}));gap(body,10);
         add(body,action("Repetir: "+repeatLabel(),()->{repeat=(repeat+1)%3;saveState();settings();}));
         gap(body,24);add(body,action("Configurar YouTube Data API v3",this::configureYoutube));gap(body,18);add(body,text("Acerca de Go Music Next",20,WHITE,true));gap(body,8);
-        add(body,text("Versión de desarrollo. Streaming público de Audius, catálogo MusicBrainz y letras LRCLIB. El catálogo comercial completo requiere acceso a un proveedor autorizado.",14,DIM,false));
+        add(body,text("Versión de desarrollo. Audius, MusicBrainz, LRCLIB y reproducción oficial de vídeos de YouTube. La reproducción de audio comercial sin vídeo requiere una licencia y proveedor autorizado.",14,DIM,false));
     }
     String repeatLabel(){return repeat==1?"una canción":repeat==2?"toda la cola":"desactivado";}
     void sleepTimer(){
@@ -443,6 +443,12 @@ public class MainActivity extends Activity {
         n=n.replaceAll("\\s*[\\[(]\\s*(official (music )?video|official audio|official lyric video|video oficial|audio oficial|lyric video|visualizer|letra oficial)\\s*[\\])]\\s*$","");
         return n.replaceAll("[^\\p{L}\\p{N}]+"," ").trim().replaceAll("\\s+"," ");
     }
+    long videoSeconds(String iso){
+        Matcher m=Pattern.compile("^P(?:(\\d+)D)?T(?:(\\d+)H)?(?:(\\d+)M)?(?:(\\d+)S)?$").matcher(iso);
+        if(!m.matches())return -1;
+        long result=0;long[] units={86400,3600,60,1};
+        try{for(int i=1;i<=4;i++)if(m.group(i)!=null)result+=Long.parseLong(m.group(i))*units[i-1];return result;}catch(NumberFormatException e){return -1;}
+    }
     boolean matchingTitle(String raw,Track t){
         String title=musicTitle(t.title),actual=musicTitle(raw);
         if(title.isEmpty())return false;
@@ -473,11 +479,11 @@ public class MainActivity extends Activity {
             String chosen=null;boolean embedded=false;
             if(!channels.isEmpty()&&!candidates.isEmpty()){
                 ArrayList<String> ids=new ArrayList<>(candidates);if(ids.size()>50)ids=new ArrayList<>(ids.subList(0,50));
-                JSONArray videos=yt("videos?part=snippet,contentDetails,status&id="+enc(String.join(",",ids))).optJSONArray("items");
+                JSONArray videos=yt("videos?part=snippet,contentDetails,status&id="+enc(android.text.TextUtils.join(",",ids))).optJSONArray("items");
                 if(videos!=null)for(int j=0;j<videos.length();j++){
                     JSONObject v=videos.optJSONObject(j);if(v==null)continue;JSONObject sn=v.optJSONObject("snippet"),cd=v.optJSONObject("contentDetails"),st=v.optJSONObject("status");
                     if(sn==null||cd==null||st==null||!channels.contains(sn.optString("channelId"))||!"10".equals(sn.optString("categoryId"))||!"public".equals(st.optString("privacyStatus"))||!cd.optBoolean("licensedContent",false)||!matchingTitle(sn.optString("title"),t))continue;
-                    if(t.length>0){long seconds=java.time.Duration.parse(cd.optString("duration")).getSeconds();if(Math.abs(seconds*1000-t.length)>12000)continue;}
+                    if(t.length>0){long seconds=videoSeconds(cd.optString("duration"));if(seconds<0||Math.abs(seconds*1000-t.length)>12000)continue;}
                     JSONObject region=cd.optJSONObject("regionRestriction");if(region!=null){JSONArray blocked=region.optJSONArray("blocked"),allowed=region.optJSONArray("allowed");if((blocked!=null&&blocked.toString().contains("\"PE\""))||(allowed!=null&&!allowed.toString().contains("\"PE\"")))continue;}
                     if(videoId(v.optString("id"))){chosen=v.optString("id");embedded=st.optBoolean("embeddable",false);break;}
                 }
