@@ -79,7 +79,7 @@ public class MainActivity extends Activity {
         LinearLayout header=col();header.setPadding(dp(22),dp(20),dp(22),dp(16));
         add(header,text("GO  /  MUSIC NEXT",11,PINK,true));gap(header,8);add(header,text(heading,34,WHITE,true));add(root,header);
         page=new ScrollView(this);page.setFillViewport(true);body=col();body.setPadding(dp(20),dp(8),dp(20),dp(24));page.addView(body);root.addView(page,new LinearLayout.LayoutParams(-1,0,1));
-        songLabel=text(title+"  •  "+artist,13,WHITE,true);songLabel.setPadding(dp(16),dp(13),dp(16),dp(13));songLabel.setBackground(bg(PANEL,12));songLabel.setOnClickListener(v->now());LinearLayout mini=row();mini.addView(songLabel,new LinearLayout.LayoutParams(0,-2,1));miniPlay=action(ready&&player!=null&&player.isPlaying()?"Ⅱ":"▶",()->{if(ready&&player!=null){if(player.isPlaying())player.pause();else player.start();initMiniRefresh();}else if(player==null)pick(1,"audio/*");});miniPlay.setContentDescription("Reproducir o pausar");mini.addView(miniPlay,new LinearLayout.LayoutParams(dp(56),-2));add(root,mini);
+        songLabel=text(title+"  •  "+artist,13,WHITE,true);songLabel.setPadding(dp(16),dp(13),dp(16),dp(13));songLabel.setBackground(bg(PANEL,12));songLabel.setOnClickListener(v->now());LinearLayout mini=row();mini.addView(songLabel,new LinearLayout.LayoutParams(0,-2,1));miniPlay=action(ready&&player!=null&&player.isPlaying()?"Ⅱ":"▶",()->{if(ready&&player!=null){if(player.isPlaying())player.pause();else player.start();initMiniRefresh();}else if(player==null){if(current>=0&&current<queue.size()&&isOnline(queue.get(current)))playIndex(current);else pick(1,"audio/*");}});miniPlay.setContentDescription("Reproducir o pausar");mini.addView(miniPlay,new LinearLayout.LayoutParams(dp(56),-2));add(root,mini);
         LinearLayout nav=row();nav.setPadding(dp(6),dp(8),dp(6),dp(8));
         String[] names={"Inicio","Buscar","Biblioteca","Ajustes"};Runnable[] runs={this::home,this::searchOnline,this::library,this::settings};
         for(int i=0;i<names.length;i++){final int j=i;TextView v=text(names[i],13,PINK,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(48));v.setPadding(0,dp(13),0,dp(13));v.setOnClickListener(w->runs[j].run());nav.addView(v,new LinearLayout.LayoutParams(0,-2,1));}add(root,nav);
@@ -158,15 +158,24 @@ public class MainActivity extends Activity {
     }
     void historyPage(){init("Historial");if(history.isEmpty())add(body,text("Todavía no hay reproducciones.",15,DIM,false));for(String value:history){add(body,action(trackName(Uri.parse(value)),()->playUri(value)));gap(body,8);}}
 
+    String onlineOwner(Uri uri){JSONObject t=onlineTracks.get(uri.toString());JSONObject u=t==null?null:t.optJSONObject("user");return u==null?"":u.optString("id");}
     void advance(boolean completed){
         if(queue.isEmpty())return;
         if(completed&&repeat==1&&current>=0){player.seekTo(0);if(visible)player.start();return;}
         int next=current+1;
+        if(current>=0&&current<queue.size()&&isOnline(queue.get(current))){
+            String owner=onlineOwner(queue.get(current));ArrayList<Integer> eligible=new ArrayList<>();
+            if(!owner.isEmpty())for(int i=0;i<queue.size();i++)if(owner.equals(onlineOwner(queue.get(i))))eligible.add(i);
+            int pos=eligible.indexOf(current);if(pos<0)return;
+            if(shuffle&&eligible.size()>1){int choice=random.nextInt(eligible.size()-1);if(choice>=pos)choice++;playIndex(eligible.get(choice));return;}
+            if(pos+1<eligible.size()){playIndex(eligible.get(pos+1));return;}
+            if(repeat==2&&!eligible.isEmpty()){playIndex(eligible.get(0));return;}initMiniRefresh();return;
+        }
         if(shuffle&&queue.size()>1){next=random.nextInt(queue.size()-1);if(next>=current)next++;}
         if(next>=queue.size()){if(repeat==2)next=0;else{initMiniRefresh();return;}}
         playIndex(next);
     }
-    void previous(){if(current<0)return;if(ready&&player.getCurrentPosition()>3000){player.seekTo(0);return;}playIndex(Math.max(0,current-1));}
+    void previous(){if(current<0)return;if(ready&&player.getCurrentPosition()>3000){player.seekTo(0);return;}if(isOnline(queue.get(current))){String owner=onlineOwner(queue.get(current));for(int i=current-1;i>=0;i--)if(!owner.isEmpty()&&owner.equals(onlineOwner(queue.get(i)))){playIndex(i);return;}if(ready)player.seekTo(0);return;}playIndex(Math.max(0,current-1));}
     void queuePage(){
         init("Cola");add(body,action("Añadir a la cola",()->pick(3,"audio/*")));gap(body,12);
         if(queue.isEmpty())add(body,text("No hay canciones en la cola.",16,DIM,false));
@@ -266,8 +275,14 @@ public class MainActivity extends Activity {
         if(t==null||!validAudiusId(t.optString("id")))return false;
         JSONObject u=t.optJSONObject("user");
         if(u==null||!owner.equals(u.optString("id"))||!u.optBoolean("is_verified",false))return false;
-        if(!t.optBoolean("is_streamable",false)||t.optBoolean("is_stream_gated",false)||t.optBoolean("is_unlisted",false)||t.optBoolean("is_delete",false)||t.optBoolean("is_cover",false))return false;
+        JSONObject access=t.optJSONObject("access");
+        if(!(t.optBoolean("is_streamable",false)||(access!=null&&access.optBoolean("stream",false)))||(access!=null&&!access.optBoolean("stream",false))||t.optBoolean("is_stream_gated",false)||t.optBoolean("is_unlisted",false)||t.optBoolean("is_delete",false)||t.optBoolean("is_cover",false))return false;
         if(t.has("is_available")&&!t.optBoolean("is_available",false))return false;
+        if(t.optBoolean("is_scheduled_release",false))return false;
+        if(!t.optString("cover_original_song_title","").isEmpty()&&!t.isNull("cover_original_song_title"))return false;
+        JSONArray allowed=t.optJSONArray("allowed_api_keys"),authorities=t.optJSONArray("access_authorities");
+        if((allowed!=null&&allowed.length()>0)||(authorities!=null&&authorities.length()>0))return false;
+        JSONObject remix=t.optJSONObject("remix_of");if(remix!=null){JSONArray originals=remix.optJSONArray("tracks");if(originals!=null&&originals.length()>0)return false;}
         if(t.has("stream_conditions")&&!t.isNull("stream_conditions")){JSONObject c=t.optJSONObject("stream_conditions");if(c==null||c.length()>0)return false;}
         return true;
     }
@@ -295,17 +310,23 @@ public class MainActivity extends Activity {
         JSONObject owner=record.optJSONObject("user");String ownerId=owner==null?"":owner.optString("id");
         if(!publicTrack(record,ownerId)){toast("Canción no disponible");return;}
         audioGeneration++;lyricRequest++;final int token=audioGeneration;if(player!=null){player.release();player=null;}ready=false;lyrics.clear();art=null;
-        title=record.optString("title");artist=owner.optString("name");album="";now();toast("Conectando con Audius…");
+        title=record.optString("title");artist=owner.optString("name");JSONObject release=record.optJSONObject("album_backlink");album=release==null?"":release.optString("playlist_name");now();toast("Conectando con Audius…");
         network.execute(()->{try{
-            String tid=record.optString("id");JSONArray fresh=audius("tracks/"+tid).optJSONArray("data");
-            JSONObject updated=null;
-            if(fresh!=null&&fresh.length()>0)updated=fresh.optJSONObject(0);
-            // Current API returns a single object for the track lookup.
-            if(updated==null){JSONObject response=audius("tracks/"+tid);updated=response.optJSONObject("data");}
+            String tid=record.optString("id");JSONObject response=audius("tracks/"+tid);
+            JSONObject updated=response.optJSONObject("data");JSONArray fresh=response.optJSONArray("data");
+            if(updated==null&&fresh!=null&&fresh.length()>0)updated=fresh.optJSONObject(0);
             if(!publicTrack(updated,ownerId)||!tid.equals(updated.optString("id")))throw new IOException("Acceso restringido");
             final JSONObject validated=updated;
-            ui.post(()->{if(token!=audioGeneration||isDestroyed())return;onlineTracks.put(u.toString(),validated);startOnlinePlayer(u,token);});
+            ui.post(()->{if(token!=audioGeneration||isDestroyed())return;onlineTracks.put(u.toString(),validated);startOnlinePlayer(u,token);loadOnlineArtwork(validated,token);});
         }catch(Exception e){ui.post(()->{if(token==audioGeneration&&!isDestroyed())toast("La pista ya no está disponible o requiere autorización.");});}});
+    }
+    void loadOnlineArtwork(JSONObject record,int token){
+        JSONObject artwork=record.optJSONObject("artwork");if(artwork==null)return;
+        String address=artwork.optString("480x480");if(!address.startsWith("https://"))return;
+        network.execute(()->{try{
+            HttpURLConnection c=(HttpURLConnection)new URL(address).openConnection();c.setConnectTimeout(6000);c.setReadTimeout(8000);
+            try{if(c.getResponseCode()!=200)return;try(InputStream in=c.getInputStream()){Bitmap image=BitmapFactory.decodeStream(in);if(image!=null)ui.post(()->{if(token==audioGeneration&&!isDestroyed()){art=image;if("Ahora suena".equals(screen))now();}});}}finally{c.disconnect();}
+        }catch(Exception ignored){}});
     }
     void startOnlinePlayer(Uri uri,int token){
         try{
@@ -410,7 +431,7 @@ public class MainActivity extends Activity {
         init("Ahora suena");LinearLayout card=col();card.setPadding(dp(18),dp(22),dp(18),dp(20));GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff70294e,0xff342342,0xff12131c});d.setCornerRadius(dp(24));card.setBackground(d);add(body,card);
         ImageView cover=new ImageView(this);cover.setScaleType(ImageView.ScaleType.CENTER_CROP);if(art!=null){cover.setImageBitmap(art);card.addView(cover,new LinearLayout.LayoutParams(-1,dp(230)));}else{TextView v=text("♫",72,WHITE,true);v.setGravity(Gravity.CENTER);v.setBackground(bg(0xff4a3158,20));card.addView(v,new LinearLayout.LayoutParams(-1,dp(170)));}
         gap(card,18);add(card,text(title,25,WHITE,true));gap(card,5);add(card,text(artist,17,0xfff3bac9,false));seek=new SeekBar(this);add(card,seek);clock=text("0:00 / 0:00",12,DIM,false);add(card,clock);seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onProgressChanged(SeekBar s,int p,boolean user){}public void onStartTrackingTouch(SeekBar s){dragging=true;}public void onStopTrackingTouch(SeekBar s){dragging=false;if(ready&&player!=null)player.seekTo(s.getProgress());}});
-        gap(card,8);LinearLayout controls=row();TextView back=action("Anterior",this::previous),forward=action("Siguiente",()->advance(false));playButton=action(ready&&player!=null&&player.isPlaying()?"Pausa":"Reproducir",()->{if(!ready||player==null){if(player==null)pick(1,"audio/*");else toast("Preparando audio…");return;}if(player.isPlaying())player.pause();else player.start();initMiniRefresh();});for(TextView v:new TextView[]{back,playButton,forward})controls.addView(v,new LinearLayout.LayoutParams(0,-2,1));add(card,controls);gap(card,10);LinearLayout options=row();for(TextView v:new TextView[]{action(shuffle?"Aleatorio ✓":"Aleatorio",()->{shuffle=!shuffle;saveState();now();}),action("Repetir: "+repeatLabel(),()->{repeat=(repeat+1)%3;saveState();now();}),action(current>=0&&current<queue.size()&&favorites.contains(queue.get(current).toString())?"♥":"♡",this::toggleFavorite)})options.addView(v,new LinearLayout.LayoutParams(0,-2,1));add(card,options);gap(card,8);add(card,action("Ver cola",this::queuePage));
+        gap(card,8);LinearLayout controls=row();TextView back=action("Anterior",this::previous),forward=action("Siguiente",()->advance(false));playButton=action(ready&&player!=null&&player.isPlaying()?"Pausa":"Reproducir",()->{if(!ready||player==null){if(player==null){if(current>=0&&current<queue.size()&&isOnline(queue.get(current)))playIndex(current);else pick(1,"audio/*");}else toast("Preparando audio…");return;}if(player.isPlaying())player.pause();else player.start();initMiniRefresh();});for(TextView v:new TextView[]{back,playButton,forward})controls.addView(v,new LinearLayout.LayoutParams(0,-2,1));add(card,controls);gap(card,10);LinearLayout options=row();for(TextView v:new TextView[]{action(shuffle?"Aleatorio ✓":"Aleatorio",()->{shuffle=!shuffle;saveState();now();}),action("Repetir: "+repeatLabel(),()->{repeat=(repeat+1)%3;saveState();now();}),action(current>=0&&current<queue.size()&&favorites.contains(queue.get(current).toString())?"♥":"♡",this::toggleFavorite)})options.addView(v,new LinearLayout.LayoutParams(0,-2,1));add(card,options);gap(card,8);add(card,action("Ver cola",this::queuePage));
         gap(body,20);add(body,text("Letras sincronizadas",23,WHITE,true));gap(body,10);add(body,action("Importar archivo LRC",()->pick(2,"*/*")));gap(body,8);add(body,action("Buscar letras sincronizadas",this::confirmLyrics));gap(body,14);
         lyricsScroll=new ScrollView(this);lyricsScroll.setFillViewport(true);lyricsList=col();lyricsList.setPadding(dp(10),dp(20),dp(10),dp(70));lyricsScroll.addView(lyricsList);body.addView(lyricsScroll,new LinearLayout.LayoutParams(-1,dp(350)));lyricViews.clear();
         if(lyrics.isEmpty())add(lyricsList,text("Añade letras con tiempos para verlas brillar al ritmo de tu canción.",21,DIM,true));else for(Line l:lyrics){TextView v=text(l.text,29,0xff81758f,true);v.setPadding(0,dp(10),0,dp(13));v.setOnClickListener(w->{if(ready&&player!=null)player.seekTo((int)l.ms);});add(lyricsList,v);lyricViews.add(v);}
