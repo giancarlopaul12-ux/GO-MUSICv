@@ -1,37 +1,36 @@
 name: Build Android
-
 on:
   workflow_dispatch:
     inputs:
       variant:
-        description: APK variant to build and upload as an artifact
+        description: Debug APK
         type: choice
-        options: [release, debug]
-        default: release
-
-concurrency:
-  # Dispatched APK builds get their own group so pushes to main cannot cancel them.
-  group: android-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
+        options: [debug]
+        default: debug
+  push:
+    branches: [go-music-next]
+permissions:
+  contents: read
 jobs:
-  build:
-    name: Android
-    uses: ./.github/workflows/reusable-android-build.yml
-    permissions:
-      contents: read
-    with:
-      variant: ${{ inputs.variant || 'debug' }}
-      upload-artifact: ${{ github.event_name == 'workflow_dispatch' }}
-      require-signing: ${{ inputs.variant == 'release' }}
-      cache-read-only: ${{ github.event_name == 'pull_request' }}
-    secrets:
-      KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH || secrets.KEYSTORE }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-      LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-      GRADLE_ENCRYPTION_KEY: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
-      LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
-      LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - run: gradle :app:assembleDebug --no-daemon
+      - run: cp app/build/outputs/apk/debug/app-debug.apk Go-Music-Next-debug.apk
+      - run: "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Go-Music-Next-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Go-Music-Next-Android
+          path: Go-Music-Next-debug.apk
+          retention-days: 14
