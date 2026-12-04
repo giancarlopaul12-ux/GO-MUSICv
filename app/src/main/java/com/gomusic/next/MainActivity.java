@@ -28,6 +28,9 @@ public class MainActivity extends Activity {
     static final int BG=0xff0b0b11, PANEL=0xff181822, WHITE=0xfffaf8fc, DIM=0xff9c9bab, PINK=0xffff577d;
     final Handler ui=new Handler(Looper.getMainLooper());
     final ExecutorService network=Executors.newSingleThreadExecutor();
+    final ExecutorService folderWorker=Executors.newSingleThreadExecutor();
+    boolean importingFolder=false;
+    static final int FOLDER_LIMIT=1500;
     LinearLayout root,body,results,lyricsList;
     ScrollView page,lyricsScroll;
     TextView songLabel,clock,playButton,miniPlay;
@@ -95,6 +98,8 @@ public class MainActivity extends Activity {
     void library(){
         init("Biblioteca");
         add(body,action("Añadir canciones del dispositivo",()->pick(1,"audio/*")));gap(body,10);
+        add(body,action("Importar carpeta de música (Soulseek / Nicotine+)",this::chooseMusicFolder));gap(body,10);
+        String savedFolder=getSharedPreferences("library",MODE_PRIVATE).getString("music_folder","");if(!savedFolder.isEmpty()){add(body,action("Actualizar carpeta importada",()->scanMusicFolder(Uri.parse(savedFolder))));gap(body,10);}
         add(body,action("Cola de reproducción",this::queuePage));gap(body,10);
         add(body,action("Favoritos ("+favorites.size()+")",this::favoritesPage));gap(body,10);
         add(body,action("Playlists",this::playlistPage));gap(body,10);add(body,action("Historial",this::historyPage));gap(body,10);
@@ -112,6 +117,12 @@ public class MainActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK||data==null)return;
+        if(request==4){
+            Uri folder=data.getData();if(folder==null)return;
+            try{getContentResolver().takePersistableUriPermission(folder,data.getFlags()&Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(SecurityException e){toast("No se pudo conservar el acceso; elige otra carpeta.");return;}
+            getSharedPreferences("library",MODE_PRIVATE).edit().putString("music_folder",folder.toString()).apply();
+            scanMusicFolder(folder);return;
+        }
         if(request==2){if(data.getData()!=null)loadLyrics(data.getData());return;}
         if(request!=1&&request!=3)return;
         ArrayList<Uri> selected=new ArrayList<>();
@@ -124,6 +135,66 @@ public class MainActivity extends Activity {
             if(first<0)first=queue.indexOf(u);
         }
         if(first>=0){saveState();if(request==1||current<0)playIndex(first);else queuePage();}
+    }
+    void chooseMusicFolder(){
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Importar música desde una carpeta")
+            .setMessage("Selecciona una carpeta accesible en Android con música propia o archivos cuya reproducción esté autorizada. Si los tienes en Soulseek o Nicotine+, copia o sincroniza esos archivos al móvil primero. No se conectará a la red P2P ni se descargarán pistas.")
+            .setNegativeButton("Cancelar",null)
+            .setPositiveButton("Elegir carpeta",(d,w)->{
+                try{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                    i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                    startActivityForResult(i,4);
+                }catch(Exception e){toast("El selector de carpetas no está disponible.");}
+            }).show();
+    }
+    boolean isAudioDocument(String mime,String name){
+        String lower=name.toLowerCase(Locale.ROOT);
+        return (mime!=null&&mime.startsWith("audio/"))||lower.matches(".*\\.(mp3|flac|m4a|aac|ogg|opus|wav|wma|alac|aiff|aif|amr|m4b)$");
+    }
+    void scanMusicFolder(Uri tree){
+        if(importingFolder){toast("Ya se está leyendo una carpeta.");return;}
+        if(!"content".equals(tree.getScheme())||!android.provider.DocumentsContract.isTreeUri(tree)){toast("La carpeta no es válida.");return;}
+        importingFolder=true;toast("Buscando archivos de audio…");
+        folderWorker.execute(()->{
+            LinkedHashMap<Uri,String> found=new LinkedHashMap<>();
+            boolean truncated=false;int visited=0;
+            try{
+                String rootId=android.provider.DocumentsContract.getTreeDocumentId(tree);
+                ArrayDeque<String> pending=new ArrayDeque<>();HashSet<String> dirs=new HashSet<>();pending.add(rootId);
+                String[] columns={android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,android.provider.DocumentsContract.Document.COLUMN_MIME_TYPE};
+                while(!pending.isEmpty()&&found.size()<FOLDER_LIMIT&&visited<10000&&!Thread.currentThread().isInterrupted()){
+                    String dir=pending.removeFirst();if(!dirs.add(dir))continue;
+                    Uri children=android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree,dir);
+                    try(android.database.Cursor cursor=getContentResolver().query(children,columns,null,null,null)){
+                        if(cursor==null)continue;
+                        while(cursor.moveToNext()&&found.size()<FOLDER_LIMIT&&visited<10000&&!Thread.currentThread().isInterrupted()){
+                            visited++;
+                            String id=cursor.getString(0),name=cursor.getString(1),mime=cursor.getString(2);
+                            if(id==null||name==null)continue;
+                            if(android.provider.DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)){if(!dirs.contains(id))pending.addLast(id);}
+                            else if(isAudioDocument(mime,name)){
+                                Uri document=android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,id);
+                                found.put(document,name);
+                            }
+                        }
+                    }
+                }
+                truncated=found.size()>=FOLDER_LIMIT||visited>=10000;
+                final boolean limited=truncated;
+                ui.post(()->{
+                    importingFolder=false;if(isDestroyed()||isFinishing())return;
+                    int added=0;
+                    HashSet<Uri> existing=new HashSet<>(queue);
+                    for(Map.Entry<Uri,String> entry:found.entrySet()){
+                        if(existing.add(entry.getKey())){queue.add(entry.getKey());trackNames.put(entry.getKey().toString(),entry.getValue());added++;}
+                    }
+                    saveState();
+                    if("Biblioteca".equals(screen))library();
+                    toast(added+" archivos añadidos, "+found.size()+" encontrados"+(limited?". Límite de escaneo alcanzado.":"."));
+                });
+            }catch(Exception e){ui.post(()->{importingFolder=false;if(!isDestroyed())toast("No se pudo leer la carpeta. Comprueba los permisos y vuelve a elegirla.");});}
+        });
     }
     String fileName(Uri u){
         try(android.database.Cursor c=getContentResolver().query(u,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst()){String n=c.getString(0);if(n!=null&&!n.isEmpty())return n;}}catch(Exception ignored){}
@@ -622,5 +693,5 @@ public class MainActivity extends Activity {
     @Override protected void onStart(){super.onStart();visible=true;}
     @Override protected void onStop(){super.onStop();visible=false;if(ready&&player!=null&&player.isPlaying())player.pause();saveState();}
     @Override public void onBackPressed(){if(!"Escucha a tu manera".equals(screen)){home();}else{saveState();moveTaskToBack(true);}}
-    @Override protected void onDestroy(){ui.removeCallbacks(ticker);network.shutdownNow();if(player!=null)player.release();super.onDestroy();}
+    @Override protected void onDestroy(){ui.removeCallbacks(ticker);network.shutdownNow();folderWorker.shutdownNow();if(player!=null)player.release();super.onDestroy();}
 }
