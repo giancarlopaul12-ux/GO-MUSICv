@@ -36,6 +36,9 @@ public class MainActivity extends Activity {
     boolean ready=false, dragging=false, visible=false;
     int audioGeneration=0;
     final ArrayList<Uri> queue=new ArrayList<>();
+    final HashMap<String,JSONObject> onlineTracks=new HashMap<>();
+    static final String AUDIUS="https://api.audius.co/v1/";
+    static final String APP_NAME="GoMusicNext";
     final LinkedHashSet<String> favorites=new LinkedHashSet<>();
     final LinkedHashMap<String,ArrayList<String>> playlists=new LinkedHashMap<>();
     final ArrayList<String> history=new ArrayList<>();
@@ -78,15 +81,15 @@ public class MainActivity extends Activity {
         page=new ScrollView(this);page.setFillViewport(true);body=col();body.setPadding(dp(20),dp(8),dp(20),dp(24));page.addView(body);root.addView(page,new LinearLayout.LayoutParams(-1,0,1));
         songLabel=text(title+"  •  "+artist,13,WHITE,true);songLabel.setPadding(dp(16),dp(13),dp(16),dp(13));songLabel.setBackground(bg(PANEL,12));songLabel.setOnClickListener(v->now());LinearLayout mini=row();mini.addView(songLabel,new LinearLayout.LayoutParams(0,-2,1));miniPlay=action(ready&&player!=null&&player.isPlaying()?"Ⅱ":"▶",()->{if(ready&&player!=null){if(player.isPlaying())player.pause();else player.start();initMiniRefresh();}else if(player==null)pick(1,"audio/*");});miniPlay.setContentDescription("Reproducir o pausar");mini.addView(miniPlay,new LinearLayout.LayoutParams(dp(56),-2));add(root,mini);
         LinearLayout nav=row();nav.setPadding(dp(6),dp(8),dp(6),dp(8));
-        String[] names={"Inicio","Buscar","Biblioteca","Ajustes"};Runnable[] runs={this::home,this::search,this::library,this::settings};
+        String[] names={"Inicio","Buscar","Biblioteca","Ajustes"};Runnable[] runs={this::home,this::searchOnline,this::library,this::settings};
         for(int i=0;i<names.length;i++){final int j=i;TextView v=text(names[i],13,PINK,true);v.setGravity(Gravity.CENTER);v.setMinHeight(dp(48));v.setPadding(0,dp(13),0,dp(13));v.setOnClickListener(w->runs[j].run());nav.addView(v,new LinearLayout.LayoutParams(0,-2,1));}add(root,nav);
     }
     void home(){
         init("Escucha a tu manera");TextView hero=text("Tu música.\nTu mundo.",37,WHITE,true);hero.setPadding(dp(22),dp(35),dp(22),dp(35));
         GradientDrawable gradient=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff742a63,0xff32274b,0xff14141d});gradient.setCornerRadius(dp(24));hero.setBackground(gradient);add(body,hero);
         gap(body,24);add(body,text("Descubre artistas",22,WHITE,true));gap(body,8);
-        add(body,text("Encuentra grabaciones con créditos y lanzamientos oficiales en MusicBrainz. El catálogo no incluye audio comercial.",15,DIM,false));gap(body,14);
-        add(body,action("Buscar un artista",this::search));gap(body,10);add(body,action("Abrir mi música",()->pick(1,"audio/*")));
+        add(body,text("Escucha música online de perfiles verificados en Audius. Consulta también discografías en MusicBrainz.",15,DIM,false));gap(body,14);
+        add(body,action("Escuchar música online",this::searchOnline));gap(body,10);add(body,action("Explorar discografías",this::search));gap(body,10);add(body,action("Abrir mi música",()->pick(1,"audio/*")));
         gap(body,24);add(body,text("Reproductor y letras",22,WHITE,true));gap(body,8);add(body,text("Importa una canción que tengas derecho a escuchar y su archivo LRC para probar el efecto de letras iluminadas.",15,DIM,false));
     }
     void library(){
@@ -96,7 +99,7 @@ public class MainActivity extends Activity {
         add(body,action("Favoritos ("+favorites.size()+")",this::favoritesPage));gap(body,10);
         add(body,action("Playlists",this::playlistPage));gap(body,10);add(body,action("Historial",this::historyPage));gap(body,10);
         add(body,action("Abrir letras LRC",()->pick(2,"*/*")));gap(body,20);
-        add(body,text("Canciones locales",22,WHITE,true));gap(body,10);
+        add(body,text("Canciones guardadas y cola",22,WHITE,true));gap(body,10);
         if(queue.isEmpty())add(body,text("Tu biblioteca está vacía. Añade canciones para empezar.",15,DIM,false));
         for(int j=0;j<queue.size();j++){final int n=j;add(body,action(trackName(queue.get(j)),()->playIndex(n)));gap(body,8);}
     }
@@ -202,7 +205,7 @@ public class MainActivity extends Activity {
         add(body,action("Aleatorio: "+(shuffle?"activado":"desactivado"),()->{shuffle=!shuffle;saveState();settings();}));gap(body,10);
         add(body,action("Repetir: "+repeatLabel(),()->{repeat=(repeat+1)%3;saveState();settings();}));
         gap(body,24);add(body,text("Acerca de Go Music Next",20,WHITE,true));gap(body,8);
-        add(body,text("Versión de desarrollo. Audio local, catálogo MusicBrainz y letras LRCLIB con coincidencia exacta. El streaming comercial aún no está disponible.",14,DIM,false));
+        add(body,text("Versión de desarrollo. Streaming público de Audius, catálogo MusicBrainz y letras LRCLIB. El catálogo comercial completo requiere acceso a un proveedor autorizado.",14,DIM,false));
     }
     String repeatLabel(){return repeat==1?"una canción":repeat==2?"toda la cola":"desactivado";}
     void sleepTimer(){
@@ -212,16 +215,106 @@ public class MainActivity extends Activity {
     }
     void initMiniRefresh(){if(ready&&player!=null){boolean playing=player.isPlaying();if(playButton!=null)playButton.setText(playing?"Pausa":"Reproducir");if(miniPlay!=null)miniPlay.setText(playing?"Ⅱ":"▶");}}
     void saveState(){
-        try{JSONArray q=new JSONArray();for(Uri u:queue)q.put(u.toString());JSONArray fav=new JSONArray();for(String v:favorites)fav.put(v);JSONObject names=new JSONObject(trackNames);JSONObject lists=new JSONObject();for(Map.Entry<String,ArrayList<String>> e:playlists.entrySet())lists.put(e.getKey(),new JSONArray(e.getValue()));JSONArray recent=new JSONArray(history);
+        try{JSONArray q=new JSONArray();for(Uri u:queue)q.put(u.toString());JSONArray fav=new JSONArray();for(String v:favorites)fav.put(v);JSONObject names=new JSONObject(trackNames);JSONObject online=new JSONObject(onlineTracks);JSONObject lists=new JSONObject();for(Map.Entry<String,ArrayList<String>> e:playlists.entrySet())lists.put(e.getKey(),new JSONArray(e.getValue()));JSONArray recent=new JSONArray(history);
             int pos=ready&&player!=null?player.getCurrentPosition():resumePosition;
-            getSharedPreferences("library",MODE_PRIVATE).edit().putString("queue",q.toString()).putString("favorites",fav.toString()).putString("names",names.toString()).putString("playlists",lists.toString()).putString("history",recent.toString()).putInt("index",current).putInt("position",pos).putInt("repeat",repeat).putInt("volume",volume).putBoolean("shuffle",shuffle).apply();
+            getSharedPreferences("library",MODE_PRIVATE).edit().putString("queue",q.toString()).putString("favorites",fav.toString()).putString("names",names.toString()).putString("online",online.toString()).putString("playlists",lists.toString()).putString("history",recent.toString()).putInt("index",current).putInt("position",pos).putInt("repeat",repeat).putInt("volume",volume).putBoolean("shuffle",shuffle).apply();
         }catch(Exception ignored){}
     }
     void restoreState(){
-        try{android.content.SharedPreferences p=getSharedPreferences("library",MODE_PRIVATE);JSONArray q=new JSONArray(p.getString("queue","[]"));for(int n=0;n<q.length();n++)queue.add(Uri.parse(q.getString(n)));JSONArray fav=new JSONArray(p.getString("favorites","[]"));for(int n=0;n<fav.length();n++)favorites.add(fav.getString(n));JSONObject names=new JSONObject(p.getString("names","{}"));Iterator<String> keys=names.keys();while(keys.hasNext()){String k=keys.next();trackNames.put(k,names.optString(k));}
+        try{android.content.SharedPreferences p=getSharedPreferences("library",MODE_PRIVATE);JSONArray q=new JSONArray(p.getString("queue","[]"));for(int n=0;n<q.length();n++)queue.add(Uri.parse(q.getString(n)));JSONArray fav=new JSONArray(p.getString("favorites","[]"));for(int n=0;n<fav.length();n++)favorites.add(fav.getString(n));JSONObject online=new JSONObject(p.getString("online","{}"));Iterator<String> onlineKeys=online.keys();while(onlineKeys.hasNext()){String k=onlineKeys.next();JSONObject t=online.optJSONObject(k);if(t!=null&&isOnline(Uri.parse(k)))onlineTracks.put(k,t);}JSONObject names=new JSONObject(p.getString("names","{}"));Iterator<String> keys=names.keys();while(keys.hasNext()){String k=keys.next();trackNames.put(k,names.optString(k));}
             JSONObject lists=new JSONObject(p.getString("playlists","{}"));Iterator<String> listKeys=lists.keys();while(listKeys.hasNext()){String k=listKeys.next();JSONArray arr=lists.optJSONArray(k);ArrayList<String> items=new ArrayList<>();if(arr!=null)for(int i=0;i<arr.length();i++)items.add(arr.getString(i));playlists.put(k,items);}JSONArray recent=new JSONArray(p.getString("history","[]"));for(int i=0;i<recent.length();i++)history.add(recent.getString(i));
             current=p.getInt("index",-1);if(current<0||current>=queue.size())current=-1;resumePosition=p.getInt("position",0);repeat=Math.max(0,Math.min(2,p.getInt("repeat",0)));volume=Math.max(0,Math.min(100,p.getInt("volume",100)));shuffle=p.getBoolean("shuffle",false);
         }catch(Exception ignored){}
+    }
+    boolean validAudiusId(String id){return id!=null&&id.matches("[A-Za-z0-9]{1,64}");}
+    Uri onlineUri(String id){return Uri.parse(AUDIUS+"tracks/"+id+"/stream?app_name="+APP_NAME+"&preview=false");}
+    boolean isOnline(Uri u){return u!=null&&"https".equals(u.getScheme())&&"api.audius.co".equals(u.getHost())&&u.getPath()!=null&&u.getPath().matches("/v1/tracks/[A-Za-z0-9]{1,64}/stream");}
+    JSONObject audius(String path)throws Exception{
+        if(!path.startsWith("users/")&&!path.startsWith("tracks/"))throw new IOException("Ruta desconocida");
+        String url=AUDIUS+path+(path.contains("?")?"&":"?")+"app_name="+APP_NAME;
+        IOException last=null;
+        for(int n=0;n<3;n++){
+            HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();c.setConnectTimeout(10000);c.setReadTimeout(15000);c.setRequestProperty("Accept","application/json");c.setRequestProperty("User-Agent","GoMusicNext/0.3");
+            try{int status=c.getResponseCode();if(status==200){try(InputStream in=c.getInputStream()){return new JSONObject(read(in,4000000));}}
+                if(status!=429&&status!=502&&status!=503&&status!=504)throw new IllegalStateException("HTTP "+status);
+                last=new IOException("HTTP "+status);
+            }catch(IOException e){last=e;}finally{c.disconnect();}
+            if(n<2)Thread.sleep(1000L*(n+1));
+        }
+        throw last!=null?last:new IOException("Servicio no disponible");
+    }
+    void searchOnline(){
+        init("Buscar online");
+        EditText field=new EditText(this);field.setSingleLine(true);field.setHint("Nombre del artista");field.setTextColor(WHITE);field.setHintTextColor(DIM);field.setPadding(dp(16),dp(14),dp(16),dp(14));field.setBackground(bg(PANEL,14));field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);add(body,field);gap(body,10);
+        Runnable go=()->{String name=field.getText().toString().trim();if(name.length()<2){toast("Escribe al menos dos letras");return;}onlineArtists(name);};
+        add(body,action("Buscar artistas en Audius",go));field.setOnEditorActionListener((v,a,e)->{if(a==EditorInfo.IME_ACTION_SEARCH){go.run();return true;}return false;});
+        gap(body,8);add(body,action("Catálogo general (sin streaming)",this::search));gap(body,16);results=col();add(body,results);add(results,text("Solo perfiles verificados. Las canciones dependen de los permisos del artista.",15,DIM,false));
+    }
+    void onlineArtists(String q){
+        final int g=++generation;results.removeAllViews();add(results,text("Buscando perfiles verificados…",15,DIM,false));
+        network.execute(()->{try{
+            JSONArray data=audius("users/search?query="+enc(q)+"&limit=30").optJSONArray("data");
+            ArrayList<JSONObject> artists=new ArrayList<>();HashSet<String> seen=new HashSet<>();
+            if(data!=null)for(int i=0;i<data.length();i++){JSONObject u=data.optJSONObject(i);if(u!=null&&u.optBoolean("is_verified",false)&&validAudiusId(u.optString("id"))&&seen.add(u.optString("id")))artists.add(u);}
+            ui.post(()->{if(g!=generation||isDestroyed())return;results.removeAllViews();
+                if(artists.isEmpty()){add(results,text("No hay perfiles verificados disponibles para esta búsqueda en Audius.",15,DIM,false));gap(results,10);add(results,action("Buscar discografía en MusicBrainz",this::search));return;}
+                for(JSONObject u:artists){String id=u.optString("id"),name=u.optString("name"),handle=u.optString("handle");add(results,action(name+"  ✓  @"+handle,()->onlineArtistPage(id,name,0)));gap(results,8);}
+            });
+        }catch(Exception e){ui.post(()->{if(g!=generation||isDestroyed())return;results.removeAllViews();add(results,text("No se pudo conectar a Audius.",15,DIM,false));add(results,action("Reintentar",()->onlineArtists(q)));});}});
+    }
+    boolean publicTrack(JSONObject t,String owner){
+        if(t==null||!validAudiusId(t.optString("id")))return false;
+        JSONObject u=t.optJSONObject("user");
+        if(u==null||!owner.equals(u.optString("id"))||!u.optBoolean("is_verified",false))return false;
+        if(!t.optBoolean("is_streamable",false)||t.optBoolean("is_stream_gated",false)||t.optBoolean("is_unlisted",false)||t.optBoolean("is_delete",false)||t.optBoolean("is_cover",false))return false;
+        if(t.has("is_available")&&!t.optBoolean("is_available",false))return false;
+        if(t.has("stream_conditions")&&!t.isNull("stream_conditions")){JSONObject c=t.optJSONObject("stream_conditions");if(c==null||c.length()>0)return false;}
+        return true;
+    }
+    void onlineArtistPage(String id,String name,int offset){
+        if(!validAudiusId(id))return;
+        init(name);final int g=generation;add(body,action("← Buscar artistas",this::searchOnline));gap(body,12);add(body,text("Canciones online",23,WHITE,true));gap(body,8);add(body,text("Audius · perfil verificado · solo pistas públicas disponibles",14,DIM,false));gap(body,12);results=col();add(body,results);add(results,text("Cargando canciones…",15,DIM,false));
+        network.execute(()->{try{
+            JSONArray raw=audius("users/"+id+"/tracks?limit=50&offset="+offset).optJSONArray("data");
+            ArrayList<JSONObject> found=new ArrayList<>();HashSet<String> seen=new HashSet<>();
+            if(raw!=null)for(int i=0;i<raw.length();i++){JSONObject t=raw.optJSONObject(i);if(publicTrack(t,id)&&seen.add(t.optString("id")))found.add(t);}
+            ui.post(()->{if(g!=generation||isDestroyed())return;results.removeAllViews();
+                if(found.isEmpty())add(results,text("No hay pistas públicas reproducibles en esta página.",15,DIM,false));
+                for(JSONObject t:found){String tid=t.optString("id");add(results,action("▶  "+t.optString("title")+" — "+name,()->queueOnline(found,t)));gap(results,8);}
+                if(offset>0)add(results,action("Página anterior",()->onlineArtistPage(id,name,Math.max(0,offset-50))));
+                if(raw!=null&&raw.length()>=50)add(results,action("Más canciones",()->onlineArtistPage(id,name,offset+50)));
+            });
+        }catch(Exception e){ui.post(()->{if(g!=generation||isDestroyed())return;results.removeAllViews();add(results,text("No se pudo cargar la lista de canciones.",15,DIM,false));add(results,action("Reintentar",()->onlineArtistPage(id,name,offset)));});}});
+    }
+    void queueOnline(ArrayList<JSONObject> tracks,JSONObject selected){
+        for(JSONObject t:tracks){Uri u=onlineUri(t.optString("id"));String key=u.toString();onlineTracks.put(key,t);JSONObject owner=t.optJSONObject("user");trackNames.put(key,t.optString("title")+" — "+(owner==null?"":owner.optString("name")));if(!queue.contains(u))queue.add(u);}
+        saveState();playIndex(queue.indexOf(onlineUri(selected.optString("id"))));
+    }
+    void loadOnlineAudio(Uri u){
+        JSONObject record=onlineTracks.get(u.toString());if(record==null){toast("Vuelve a buscar la canción online");return;}
+        JSONObject owner=record.optJSONObject("user");String ownerId=owner==null?"":owner.optString("id");
+        if(!publicTrack(record,ownerId)){toast("Canción no disponible");return;}
+        audioGeneration++;lyricRequest++;final int token=audioGeneration;if(player!=null){player.release();player=null;}ready=false;lyrics.clear();art=null;
+        title=record.optString("title");artist=owner.optString("name");album="";now();toast("Conectando con Audius…");
+        network.execute(()->{try{
+            String tid=record.optString("id");JSONArray fresh=audius("tracks/"+tid).optJSONArray("data");
+            JSONObject updated=null;
+            if(fresh!=null&&fresh.length()>0)updated=fresh.optJSONObject(0);
+            // Current API returns a single object for the track lookup.
+            if(updated==null){JSONObject response=audius("tracks/"+tid);updated=response.optJSONObject("data");}
+            if(!publicTrack(updated,ownerId)||!tid.equals(updated.optString("id")))throw new IOException("Acceso restringido");
+            final JSONObject validated=updated;
+            ui.post(()->{if(token!=audioGeneration||isDestroyed())return;onlineTracks.put(u.toString(),validated);startOnlinePlayer(u,token);});
+        }catch(Exception e){ui.post(()->{if(token==audioGeneration&&!isDestroyed())toast("La pista ya no está disponible o requiere autorización.");});}});
+    }
+    void startOnlinePlayer(Uri uri,int token){
+        try{
+            player=new MediaPlayer();player.setAudioAttributes(new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build());
+            player.setDataSource(uri.toString());
+            player.setOnPreparedListener(p->{if(p!=player||token!=audioGeneration)return;ready=true;p.setVolume(volume/100f,volume/100f);if(resumePosition>0){p.seekTo(Math.min(resumePosition,p.getDuration()));resumePosition=0;}if(visible&&autoPlay){p.start();String key=uri.toString();history.remove(key);history.add(0,key);while(history.size()>100)history.remove(history.size()-1);}saveState();now();});
+            player.setOnCompletionListener(p->{if(p==player)advance(true);});
+            player.setOnErrorListener((p,w,x)->{if(p==player){ready=false;p.release();player=null;toast("No se pudo reproducir esta pista online. Selecciónala otra vez para reintentar.");}return true;});player.prepareAsync();
+        }catch(Exception e){if(player!=null){player.release();player=null;}ready=false;toast("Error al iniciar la reproducción online");}
     }
     void search(){
         init("Buscar");EditText field=new EditText(this);field.setSingleLine(true);field.setHint("Nombre del artista");field.setTextColor(WHITE);field.setHintTextColor(DIM);field.setTextSize(17);field.setPadding(dp(16),dp(14),dp(16),dp(14));field.setBackground(bg(PANEL,14));field.setImeOptions(EditorInfo.IME_ACTION_SEARCH);add(body,field);gap(body,10);
@@ -296,6 +389,7 @@ public class MainActivity extends Activity {
     void failure(int g,String msg){ui.post(()->{if(g!=generation)return;results.removeAllViews();add(results,text(msg,16,DIM,false));});}
     void toast(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     void loadAudio(Uri uri){
+        if(isOnline(uri)){loadOnlineAudio(uri);return;}
         audioGeneration++; lyricRequest++; if(player!=null){player.release();player=null;}ready=false;lyrics.clear();art=null;title="Audio local";artist="Archivo del dispositivo";album="";
         MediaMetadataRetriever meta=new MediaMetadataRetriever();
         try{meta.setDataSource(this,uri);String t=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),a=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),b=meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM);if(t!=null&&!t.isEmpty())title=t;if(a!=null&&!a.isEmpty())artist=a;if(b!=null)album=b;byte[] cover=meta.getEmbeddedPicture();if(cover!=null){BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=2;art=BitmapFactory.decodeByteArray(cover,0,cover.length,opts);}}catch(Exception ignored){}finally{try{meta.release();}catch(Exception ignored){}}
