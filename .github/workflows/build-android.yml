@@ -11,6 +11,9 @@ on:
     branches: [go-music-next]
 permissions:
   contents: read
+concurrency:
+  group: go-music-next-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   apk:
     runs-on: ubuntu-24.04
@@ -28,6 +31,11 @@ jobs:
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         with:
           packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+      - name: Run lyric synchronization unit tests
+        run: |
+          mkdir -p /tmp/go-music-tests
+          javac -d /tmp/go-music-tests app/src/main/java/com/gomusic/next/Lrc.java tests/LrcTest.java
+          java -cp /tmp/go-music-tests com.gomusic.next.LrcTest
       - run: gradle :app:assembleDebug --no-daemon
       - run: cp app/build/outputs/apk/debug/app-debug.apk Go-Music-Next-debug.apk
       - name: Verify APK signature
