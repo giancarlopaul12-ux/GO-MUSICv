@@ -1,37 +1,72 @@
 name: Build Android
 
 on:
+  push:
+    branches: [go-music-branding]
   workflow_dispatch:
     inputs:
       variant:
-        description: APK variant to build and upload as an artifact
+        description: Debug APK for testing (no release signing required)
         type: choice
-        options: [release, debug]
-        default: release
+        options: [debug]
+        default: debug
+
+permissions:
+  contents: read
 
 concurrency:
-  # Dispatched APK builds get their own group so pushes to main cannot cancel them.
-  group: android-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+  group: go-music-android-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: Android
-    uses: ./.github/workflows/reusable-android-build.yml
-    permissions:
-      contents: read
-    with:
-      variant: ${{ inputs.variant || 'debug' }}
-      upload-artifact: ${{ github.event_name == 'workflow_dispatch' }}
-      require-signing: ${{ inputs.variant == 'release' }}
-      cache-read-only: ${{ github.event_name == 'pull_request' }}
-    secrets:
-      KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH || secrets.KEYSTORE }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-      LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-      LASTFM_SECRET: ${{ secrets.LASTFM_SECRET }}
-      GRADLE_ENCRYPTION_KEY: ${{ secrets.GRADLE_ENCRYPTION_KEY }}
-      LYPRIO_BASE_URL: ${{ secrets.LYPRIO_BASE_URL }}
-      LYPRIO_HMAC_KEY: ${{ secrets.LYPRIO_HMAC_KEY }}
+  apk:
+    name: Go Music APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Set up Gradle and JDK 25
+        uses: ./.github/actions/prepare-ci-gradle
+        with:
+          cache-scope: go-music-debug
+          persist-configuration-cache: 'false'
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          packages: platform-tools
+      - name: Assemble debug APK
+        shell: bash
+        run: |
+          ./gradlew :androidApp:assembleDebug --no-daemon --no-configuration-cache --max-workers=3 \
+            "-Dorg.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC -Dfile.encoding=UTF-8"
+      - name: Collect installable APK
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, shutil
+          from pathlib import Path
+          root = Path("androidApp/build/outputs/apk/debug")
+          metadata = json.loads((root / "output-metadata.json").read_text())
+          assert metadata["applicationId"] == "com.gomusic.app.debug", metadata
+          items = metadata["elements"]
+          assert len(items) == 1 and not items[0]["filters"], items
+          target = Path("dist/Go-Music-debug.apk")
+          target.parent.mkdir(exist_ok=True)
+          shutil.copyfile(root / items[0]["outputFile"], target)
+          PY
+      - name: Verify debug APK signature
+        shell: bash
+        run: |
+          apksigners=("$ANDROID_HOME"/build-tools/*/apksigner)
+          "${apksigners[-1]}" verify --verbose dist/Go-Music-debug.apk
+      - name: Upload Go Music
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: Go-Music-Android
+          path: dist/Go-Music-debug.apk
+          if-no-files-found: error
+          retention-days: 14
